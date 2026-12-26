@@ -528,7 +528,7 @@ local allies = {}
 local BZ = {
     RageFOV = 400, RageDelay = 0.08, SkipDead = true, SkipProt = true,
     FastMult = 3, HitSize = 8, HitTrans = 0.6, HitPart = "HumanoidRootPart",
-    MinSpeed = 16, ProxRange = 60, FOVVal = 70,
+    MinSpeed = 16, ProxRange = 60, FOVVal = 70, FullRate = 12,
 }
 local selected, specCharConn
 local bringTarget
@@ -658,9 +658,16 @@ toggle("No spread", function(on) BZ.NoSpread = on if BZ.applyGuns then BZ.applyG
 toggle("No recoil", function(on) BZ.NoRecoil = on if BZ.applyGuns then BZ.applyGuns() end end)
 toggle("Fast fire", function(on) BZ.FastFire = on if BZ.applyGuns then BZ.applyGuns() end end)
 slider("Fast fire multiplier", 1, 10, BZ.FastMult, 0.5, function(v) BZ.FastMult = v if BZ.applyGuns then BZ.applyGuns() end end)
+toggle("Full auto (hold LMB)", function(on) BZ.FullAuto = on if BZ.applyGuns then BZ.applyGuns() end end)
+slider("Full auto rate (shots/s)", 2, 30, BZ.FullRate, 1, function(v) BZ.FullRate = v end)
+button("Full auto method: tool activate", function(b)
+    BZ.FullClick = not BZ.FullClick
+    b.Text = "Full auto method: " .. (BZ.FullClick and "mouse click" or "tool activate")
+end)
 toggle("Instant reload", function(on) BZ.InstantReload = on if BZ.applyGuns then BZ.applyGuns() end end)
 toggle("Long bullet range", function(on) BZ.LongRange = on if BZ.applyGuns then BZ.applyGuns() end end)
 button("Scan weapons (copy report)", function() if BZ.scan then BZ.scan() end end)
+note("Full auto: hold left mouse and your equipped gun is fired repeatedly at the chosen rate, so semi-auto guns act like automatic ones. It also flips automatic / semi-auto flags in weapon tables if it finds any. If shots don't register, try the 'mouse click' method or lower the rate; the server may cap fire rate.", 70)
 note("Looks for weapon config tables in memory (needs getgc) and weapon tool attributes, then edits keys whose names contain spread, recoil, cooldown / fire rate, reload or range. Blood Zone's real key names aren't public, so use the scan button to check what was found. If the server validates shots, some mods will do nothing.", 84)
 
 section("Hitbox expander")
@@ -1683,11 +1690,38 @@ do
     end)
     table.insert(cleanup, function() rageConn:Disconnect() rageRelease() end)
 
+    -- Full auto
+    local function overMenu()
+        if not gui.Enabled then return false end
+        local m = UIS:GetMouseLocation()
+        local p, sz = main.AbsolutePosition, main.AbsoluteSize
+        return m.X >= p.X and m.X <= p.X + sz.X and m.Y >= p.Y and m.Y <= p.Y + sz.Y
+    end
+    local faLast = 0
+    local faConn = RunService.Heartbeat:Connect(function()
+        if not BZ.FullAuto or BZ.Rage then return end
+        if not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
+        if UIS:GetFocusedTextBox() or overMenu() then return end
+        local ch = LP.Character
+        local tool = ch and ch:FindFirstChildOfClass("Tool")
+        if not tool then return end
+        local now = os.clock()
+        if now - faLast < 1 / math.max(BZ.FullRate, 1) then return end
+        faLast = now
+        if BZ.FullClick and type(mouse1click) == "function" then
+            pcall(mouse1click)
+        else
+            pcall(function() tool:Activate() end)
+            task.delay(0.02, function() pcall(function() tool:Deactivate() end) end)
+        end
+    end)
+    table.insert(cleanup, function() faConn:Disconnect() end)
+
     -- Gun mods
     local gunTabs, scanning = {}, false
     local origT = setmetatable({}, {__mode = "k"})
     local origA = setmetatable({}, {__mode = "k"})
-    local HINTS = {"spread", "recoil", "firerate", "fire_rate", "cooldown", "reload", "ammo", "damage", "range", "bullet", "magazine", "rpm", "delay"}
+    local HINTS = {"spread", "recoil", "firerate", "fire_rate", "cooldown", "reload", "ammo", "damage", "range", "bullet", "magazine", "rpm", "delay", "firemode", "automatic"}
 
     local function looksLikeGun(t)
         local hits, seen, count = 0, {}, 0
@@ -1752,6 +1786,29 @@ do
         end
     end
 
+    local AUTO_ON = {auto = true, automatic = true, fullauto = true, full_auto = true, isauto = true, isautomatic = true, canauto = true}
+    local AUTO_OFF = {semi = true, semiauto = true, semi_auto = true, issemi = true, issemiauto = true, singlefire = true, singleshot = true}
+    local function applyBools(t)
+        for k, v in next, t do
+            if type(k) == "string" and type(v) == "boolean" then
+                local lk = k:lower()
+                local want
+                if AUTO_ON[lk] then want = true elseif AUTO_OFF[lk] then want = false end
+                if want ~= nil then
+                    local o = origT[t]
+                    if not o then o = {} origT[t] = o end
+                    if BZ.FullAuto then
+                        if o[k] == nil then o[k] = v end
+                        pcall(function() t[k] = want end)
+                    elseif o[k] ~= nil then
+                        pcall(function() t[k] = o[k] end)
+                        o[k] = nil
+                    end
+                end
+            end
+        end
+    end
+
     local function applyTool(tool)
         local attrs = tool:GetAttributes()
         for _, rule in ipairs(RULES) do
@@ -1776,7 +1833,7 @@ do
     end
 
     local function applyAll()
-        for _, t in ipairs(gunTabs) do applyTable(t) end
+        for _, t in ipairs(gunTabs) do applyTable(t) applyBools(t) end
         local bp = LP:FindFirstChild("Backpack")
         if bp then for _, t in ipairs(bp:GetChildren()) do if t:IsA("Tool") then applyTool(t) end end end
         local ch = LP.Character
@@ -1806,7 +1863,7 @@ do
     end
 
     local function anyMod()
-        return BZ.NoSpread or BZ.NoRecoil or BZ.FastFire or BZ.InstantReload or BZ.LongRange
+        return BZ.NoSpread or BZ.NoRecoil or BZ.FastFire or BZ.InstantReload or BZ.LongRange or BZ.FullAuto
     end
 
     BZ.applyGuns = function()
@@ -1865,7 +1922,7 @@ do
     table.insert(cleanup, function()
         if bpConn then bpConn:Disconnect() end
         charConn:Disconnect()
-        BZ.NoSpread, BZ.NoRecoil, BZ.FastFire, BZ.InstantReload, BZ.LongRange = false, false, false, false, false
+        BZ.NoSpread, BZ.NoRecoil, BZ.FastFire, BZ.InstantReload, BZ.LongRange, BZ.FullAuto = false, false, false, false, false, false
         applyAll()
     end)
 
