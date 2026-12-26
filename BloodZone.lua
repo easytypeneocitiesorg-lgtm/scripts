@@ -644,8 +644,15 @@ toggle("Rage fire (auto shoot)", function(on) BZ.Rage = on end)
 slider("Rage FOV", 50, 1500, BZ.RageFOV, 10, function(v) BZ.RageFOV = v end)
 slider("Rage shot delay (s)", 0.03, 0.5, BZ.RageDelay, 0.01, function(v) BZ.RageDelay = v end)
 toggle("Hold trigger (automatic guns)", function(on) BZ.RageHold = on end)
-toggle("Snap camera to target", function(on) BZ.RageSnap = on end)
-note("Aims at the enemy closest to your crosshair inside the Rage FOV and fires your equipped gun by itself, using the Combat tab's target part, wall check and prediction. Shots are redirected with the same hook as Silent aim, so it needs hookmetamethod; 'Snap camera' is the fallback.", 56)
+toggle("Snap camera to target", function(on) BZ.RageSnap = on end).Set(true)
+BZ.RageMethod = "Virtual click"
+button("Rage fire method: Virtual click", function(b)
+    local order = {"Virtual click", "Real click", "Tool activate"}
+    local idx = table.find(order, BZ.RageMethod) or 1
+    BZ.RageMethod = order[(idx % #order) + 1]
+    b.Text = "Rage fire method: " .. BZ.RageMethod
+end)
+note("Turns your camera onto the enemy closest to your crosshair inside the Rage FOV and clicks for you, using the Combat tab's target part, wall check and prediction. Virtual click doesn't move your real mouse; if nothing fires, try Real click or Tool activate. Executors without hookmetamethod can't use Silent aim, so keep Snap camera on.", 70)
 
 section("Targeting")
 toggle("Skip dead targets", function(on) BZ.SkipDead = on end).Set(true)
@@ -661,7 +668,7 @@ slider("Fast fire multiplier", 1, 10, BZ.FastMult, 0.5, function(v) BZ.FastMult 
 toggle("Instant reload", function(on) BZ.InstantReload = on if BZ.applyGuns then BZ.applyGuns() end end)
 toggle("Long bullet range", function(on) BZ.LongRange = on if BZ.applyGuns then BZ.applyGuns() end end)
 button("Scan weapons (copy report)", function() if BZ.scan then BZ.scan() end end)
-note("Looks for weapon config tables in memory (needs getgc) and weapon tool attributes, then edits keys whose names contain spread, recoil, cooldown / fire rate, reload or range. Blood Zone's real key names aren't public, so use the scan button to check what was found. If the server validates shots, some mods will do nothing.", 84)
+note("Looks for weapon config tables (with getgc, or by loading the game's ModuleScripts when getgc is missing) and weapon tool attributes, then edits keys whose names contain spread, recoil, cooldown / fire rate, reload or range. Blood Zone's real key names aren't public, so use the scan button to check what was found. If the server validates shots, some mods will do nothing.", 84)
 
 section("Hitbox expander")
 toggle("Hitbox expander", function(on) BZ.Hitbox = on if not on and BZ.hitRestore then BZ.hitRestore() end end)
@@ -1636,52 +1643,89 @@ do
     local cleanup = {}
 
     -- Rage fire
-    local rageHeld, rageLast = nil, 0
-    local function rageRelease()
-        state.Force = nil
-        if rageHeld then
-            local t = rageHeld
-            rageHeld = nil
+    local VIM
+    pcall(function() VIM = game:GetService("VirtualInputManager") end)
+    local m1p = mouse1press or mouse1down
+    local m1r = mouse1release or mouse1up
+    local rageDown, rageTool, rageLast = false, nil, 0
+
+    local function pressDown(tool)
+        local method = BZ.RageMethod
+        if method == "Virtual click" and VIM then
+            local m = UIS:GetMouseLocation()
+            pcall(function() VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 0) end)
+        elseif method == "Real click" and m1p then
+            pcall(m1p)
+        elseif tool then
+            rageTool = tool
+            pcall(function() tool:Activate() end)
+        end
+        rageDown = true
+    end
+
+    local function pressUp()
+        if not rageDown then return end
+        rageDown = false
+        local method = BZ.RageMethod
+        if method == "Virtual click" and VIM then
+            local m = UIS:GetMouseLocation()
+            pcall(function() VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 0) end)
+        elseif method == "Real click" and m1r then
+            pcall(m1r)
+        end
+        if rageTool then
+            local t = rageTool
+            rageTool = nil
             pcall(function() t:Deactivate() end)
         end
     end
+
+    local function rageRelease()
+        state.Force = nil
+        BZ.RageAim = nil
+        pressUp()
+    end
+
+    local SNAP = "CrimsonRageSnap"
+    pcall(function() RunService:UnbindFromRenderStep(SNAP) end)
+    RunService:BindToRenderStep(SNAP, Enum.RenderPriority.Camera.Value + 1, function()
+        if BZ.Rage and BZ.RageSnap and BZ.RageAim then
+            local c = cam()
+            if c then c.CFrame = CFrame.new(c.CFrame.Position, BZ.RageAim) end
+        end
+    end)
+
     local rageConn = RunService.Heartbeat:Connect(function()
         if not BZ.Rage then
-            if rageHeld or state.Force then rageRelease() end
+            if rageDown or state.Force or BZ.RageAim then rageRelease() end
             return
         end
+        if UIS:GetFocusedTextBox() then rageRelease() return end
         local ch = LP.Character
         local tool = ch and ch:FindFirstChildOfClass("Tool")
-        local part = tool and getTarget(BZ.RageFOV)
+        local needsTool = BZ.RageMethod == "Tool activate"
+        local part = (tool or not needsTool) and getTarget(BZ.RageFOV)
         if not part then
             rageRelease()
             return
         end
         local aim = aimPoint(part)
+        BZ.RageAim = aim
         state.Force = {Part = part, Pos = aim}
-        if BZ.RageSnap then
-            local c = cam()
-            if c then c.CFrame = CFrame.new(c.CFrame.Position, aim) end
-        end
         local now = os.clock()
         if BZ.RageHold then
-            if rageHeld ~= tool then
-                rageHeld = tool
-                pcall(function() tool:Activate() end)
-            end
+            if not rageDown then pressDown(tool) end
         elseif now - rageLast >= BZ.RageDelay then
             rageLast = now
-            rageHeld = tool
-            pcall(function() tool:Activate() end)
-            task.delay(0.04, function()
-                if rageHeld == tool then
-                    rageHeld = nil
-                    pcall(function() tool:Deactivate() end)
-                end
-            end)
+            pressDown(tool)
+            task.delay(0.04, pressUp)
         end
     end)
-    table.insert(cleanup, function() rageConn:Disconnect() rageRelease() end)
+    table.insert(cleanup, function()
+        rageConn:Disconnect()
+        rageRelease()
+        pcall(function() RunService:UnbindFromRenderStep(SNAP) end)
+    end)
 
     -- Gun mods
     local gunTabs, scanning = {}, false
@@ -1783,20 +1827,52 @@ do
         if ch then for _, t in ipairs(ch:GetChildren()) do if t:IsA("Tool") then applyTool(t) end end end
     end
 
+    local function collectFromTable(root, out, seen, depth)
+        if depth > 3 or seen[root] or type(root) ~= "table" then return end
+        seen[root] = true
+        local okk, isGun = pcall(looksLikeGun, root)
+        if okk and isGun then table.insert(out, root) end
+        local n = 0
+        for _, v in next, root do
+            n += 1
+            if n > 200 then break end
+            if type(v) == "table" then collectFromTable(v, out, seen, depth + 1) end
+        end
+    end
+
     local function scanGuns(cb)
-        if type(getgc) ~= "function" then return notify("Executor has no getgc") end
         if scanning then return end
         scanning = true
         task.spawn(function()
-            local found = {}
-            local ok, gc = pcall(getgc, true)
-            if ok and type(gc) == "table" then
-                for i, t in ipairs(gc) do
-                    if type(t) == "table" and t ~= BZ and t ~= origT and t ~= origA then
-                        local okk, isGun = pcall(looksLikeGun, t)
-                        if okk and isGun then table.insert(found, t) end
+            local found, seen = {}, {}
+            if type(getgc) == "function" then
+                local ok, gc = pcall(getgc, true)
+                if ok and type(gc) == "table" then
+                    for i, t in ipairs(gc) do
+                        if type(t) == "table" and t ~= BZ and t ~= origT and t ~= origA then
+                            local okk, isGun = pcall(looksLikeGun, t)
+                            if okk and isGun then table.insert(found, t) end
+                        end
+                        if i % 1500 == 0 then task.wait() end
                     end
-                    if i % 1500 == 0 then task.wait() end
+                end
+            elseif type(require) == "function" then
+                local mods = {}
+                local function gather(root)
+                    if not root then return end
+                    for _, d in ipairs(root:GetDescendants()) do
+                        if d:IsA("ModuleScript") then table.insert(mods, d) end
+                    end
+                end
+                gather(game:GetService("ReplicatedStorage"))
+                gather(game:GetService("ReplicatedFirst"))
+                gather(LP:FindFirstChild("Backpack"))
+                gather(LP.Character)
+                gather(LP:FindFirstChild("PlayerScripts"))
+                for i, m in ipairs(mods) do
+                    local ok, res = pcall(require, m)
+                    if ok and type(res) == "table" then collectFromTable(res, found, seen, 0) end
+                    if i % 25 == 0 then task.wait() end
                 end
             end
             gunTabs = found
@@ -1823,6 +1899,7 @@ do
     BZ.scan = function()
         scanGuns(function(n)
             local lines = {"Weapon tables found: " .. n}
+            lines[1] = lines[1] .. (type(getgc) == "function" and " (getgc)" or " (module scan, no getgc)")
             for i = 1, math.min(n, 12) do
                 local keys = {}
                 for k, v in next, gunTabs[i] do
@@ -2198,6 +2275,7 @@ closeBtn.MouseButton1Click:Connect(unloadMenu)
 
 selectTab("Players")
 notify("Loaded - Insert to hide/show")
+if type(hookmetamethod) ~= "function" then notify("No hookmetamethod: Silent aim is off, Rage uses camera snap") end
 if game.PlaceId ~= 13955927965 then notify("This is not Blood Zone - the Blood Zone tab may not work here") end
 
 -- Autoload config (if one is set)
