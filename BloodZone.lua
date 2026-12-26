@@ -645,6 +645,8 @@ slider("Rage FOV", 50, 1500, BZ.RageFOV, 10, function(v) BZ.RageFOV = v end)
 slider("Rage shot delay (s)", 0.03, 0.5, BZ.RageDelay, 0.01, function(v) BZ.RageDelay = v end)
 toggle("Hold trigger (automatic guns)", function(on) BZ.RageHold = on end)
 toggle("Snap camera to target", function(on) BZ.RageSnap = on end)
+toggle("Wallbang (shoot through walls)", function(on) BZ.Wallbang = on end)
+note("Wallbang works with Silent aim or Rage fire (it needs hookmetamethod). Shots aimed at a target skip any walls in between. Turn Wall check OFF in the Combat tab, or targets behind walls get ignored. If the server checks line of sight, hits behind walls may still do no damage.", 70)
 note("Aims at the enemy closest to your crosshair inside the Rage FOV and fires your equipped gun by itself, using the Combat tab's target part, wall check and prediction. Shots are redirected with the same hook as Silent aim, so it needs hookmetamethod; 'Snap camera' is the fallback.", 56)
 
 section("Targeting")
@@ -1092,6 +1094,33 @@ if not state.RayHooked and type(hookmetamethod) == "function" then
                         if near then
                             local aim = state.AimPos or state.Target.Position
                             args[2] = (aim - origin).Unit * dir.Magnitude
+                            if BZ.Wallbang then
+                                local p = args[3]
+                                local filt, ftype = {}, Enum.RaycastFilterType.Exclude
+                                local water, cg, respect = false, "Default", false
+                                if typeof(p) == "RaycastParams" then
+                                    filt, ftype = p.FilterDescendantsInstances, p.FilterType
+                                    water, cg, respect = p.IgnoreWater, p.CollisionGroup, p.RespectCanCollide
+                                end
+                                local tchar = state.Target.Parent
+                                if ftype == Enum.RaycastFilterType.Exclude and tchar then
+                                    local lastRes
+                                    for _ = 1, 12 do
+                                        local np = RaycastParams.new()
+                                        np.FilterType = Enum.RaycastFilterType.Exclude
+                                        np.FilterDescendantsInstances = filt
+                                        np.IgnoreWater, np.CollisionGroup, np.RespectCanCollide = water, cg, respect
+                                        local res = oldNC(self, args[1], args[2], np)
+                                        lastRes = res
+                                        if not res or res.Instance:IsDescendantOf(tchar) then return res end
+                                        local nf = {}
+                                        for i, v in ipairs(filt) do nf[i] = v end
+                                        nf[#nf + 1] = res.Instance
+                                        filt = nf
+                                    end
+                                    return lastRes
+                                end
+                            end
                             return oldNC(self, table.unpack(args, 1, args.n))
                         end
                     end
